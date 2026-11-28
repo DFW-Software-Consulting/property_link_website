@@ -3,26 +3,34 @@
 import { useEffect, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import type { ResidentPortalOverview } from "@/lib/resident-portal/schema";
+import type { ResidentPortalOverview, SubmitConditionInspectionInput } from "@/lib/resident-portal/schema";
+
+import {
+  formatPortalUtcDate,
+  ResidentPortalProSections,
+  ResidentPortalProUpgradeBanner,
+} from "./resident-portal-pro-sections";
 
 function formatUsd(amount: number): string {
   return new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(amount);
 }
 
-function formatUtcDate(iso: string | null): string {
-  if (!iso) return "TBD";
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return "TBD";
-  return new Intl.DateTimeFormat("en-US", {
-    timeZone: "UTC",
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  }).format(parsed);
+type ApiErrorEnvelope = {
+  data?: unknown;
+  error?: string | { message?: string };
+};
+
+function extractErrorMessage(payload: ApiErrorEnvelope | null | undefined, fallback: string): string {
+  if (!payload?.error) return fallback;
+  if (typeof payload.error === "string") return payload.error.trim() || fallback;
+  if (typeof payload.error === "object" && payload.error.message?.trim()) {
+    return payload.error.message;
+  }
+  return fallback;
 }
 
 async function postPortalApi<T>(url: string, body: unknown): Promise<T> {
@@ -31,9 +39,9 @@ async function postPortalApi<T>(url: string, body: unknown): Promise<T> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const payload = (await response.json().catch(() => ({}))) as { data?: T; error?: string };
+  const payload = (await response.json().catch(() => ({}))) as ApiErrorEnvelope;
   if (!response.ok) {
-    throw new Error(payload.error || "Request failed");
+    throw new Error(extractErrorMessage(payload, `Request failed (${response.status})`));
   }
   return payload.data as T;
 }
@@ -45,18 +53,25 @@ export function ResidentPortalClient({ initialToken }: { initialToken?: string }
   const [linkSent, setLinkSent] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
+  const [replyErrors, setReplyErrors] = useState<Record<number, string>>({});
   const [renewalEndDate, setRenewalEndDate] = useState("");
   const [renewalNotes, setRenewalNotes] = useState("");
   const [renewalSubmitted, setRenewalSubmitted] = useState(false);
+  const [renewalError, setRenewalError] = useState<string | null>(null);
 
   async function refreshOverview() {
     const res = await fetch("/api/resident-portal/overview");
     if (!res.ok) {
-      setOverview(null);
-      return;
+      if (res.status === 401) {
+        setOverview(null);
+        return;
+      }
+      const payload = (await res.json().catch(() => ({}))) as ApiErrorEnvelope;
+      throw new Error(extractErrorMessage(payload, `Unable to load resident portal (${res.status})`));
     }
     const payload = (await res.json()) as { data?: ResidentPortalOverview };
     setOverview(payload.data ?? null);
+    setErrorMessage(null);
   }
 
   useEffect(() => {
@@ -105,22 +120,41 @@ export function ResidentPortalClient({ initialToken }: { initialToken?: string }
   async function handleReplySubmit(requestId: number) {
     const draft = (replyDrafts[requestId] ?? "").trim();
     if (!draft) return;
-    await postPortalApi(`/api/resident-portal/maintenance/${requestId}/reply`, { body: draft });
-    setReplyDrafts(prev => ({ ...prev, [requestId]: "" }));
-    await refreshOverview();
+    setReplyErrors(prev => ({ ...prev, [requestId]: "" }));
+    try {
+      await postPortalApi(`/api/resident-portal/maintenance/${requestId}/reply`, { body: draft });
+      setReplyDrafts(prev => ({ ...prev, [requestId]: "" }));
+      await refreshOverview();
+    } catch (error) {
+      setReplyErrors(prev => ({
+        ...prev,
+        [requestId]: error instanceof Error ? error.message : "Unable to send reply",
+      }));
+    }
   }
 
   async function handleRenewalSubmit(event: React.FormEvent) {
     event.preventDefault();
     const primaryStay = overview?.stays[0];
     if (!primaryStay) return;
-    await postPortalApi("/api/resident-portal/renewal-request", {
-      reservationId: primaryStay.reservationId,
-      preferredEndDate: renewalEndDate || undefined,
-      notes: renewalNotes || undefined,
-    });
-    setRenewalSubmitted(true);
-    setRenewalNotes("");
+    setRenewalSubmitted(false);
+    setRenewalError(null);
+    try {
+      await postPortalApi("/api/resident-portal/renewal-request", {
+        reservationId: primaryStay.reservationId,
+        preferredEndDate: renewalEndDate || undefined,
+        notes: renewalNotes || undefined,
+      });
+      setRenewalSubmitted(true);
+      setRenewalNotes("");
+    } catch (error) {
+      setRenewalError(error instanceof Error ? error.message : "Unable to submit renewal request");
+    }
+  }
+
+  async function handleInspectionSubmit(input: SubmitConditionInspectionInput) {
+    await postPortalApi("/api/resident-portal/inspections", input);
+    await refreshOverview();
   }
 
   if (loading) {
@@ -129,38 +163,42 @@ export function ResidentPortalClient({ initialToken }: { initialToken?: string }
 
   if (!overview) {
     return (
-      <Card className="mx-auto max-w-md">
-        <CardHeader>
-          <CardTitle>Resident Self-Service Portal</CardTitle>
-          <CardDescription>
-            Enter the email address on your lease or reservation for a secure sign-in link.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleRequestLink} className="space-y-4">
-            <Input
-              type="email"
-              required
-              placeholder="resident@example.com"
-              value={email}
-              onChange={e => setEmail(e.target.value)}
-            />
-            <Button type="submit" className="w-full">
-              Email Sign-In Link
-            </Button>
-            {linkSent ? (
-              <p className="text-sm text-emerald-700">
-                If an active or recent stay matches that email, a sign-in link has been sent.
-              </p>
-            ) : null}
-            {errorMessage ? <p className="text-sm text-destructive">{errorMessage}</p> : null}
-          </form>
-        </CardContent>
-      </Card>
+      <div className="space-y-4">
+        {errorMessage ? <p className="text-center text-sm text-destructive">{errorMessage}</p> : null}
+        <Card className="mx-auto max-w-md">
+          <CardHeader>
+            <CardTitle>Resident Self-Service Portal</CardTitle>
+            <CardDescription>
+              Enter the email address on your lease or reservation for a secure sign-in link.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleRequestLink} className="space-y-4">
+              <Input
+                type="email"
+                required
+                placeholder="resident@example.com"
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+              />
+              <Button type="submit" className="w-full">
+                Email Sign-In Link
+              </Button>
+              {linkSent ? (
+                <p className="text-sm text-emerald-700">
+                  If an active or recent stay matches that email, a sign-in link has been sent.
+                </p>
+              ) : null}
+            </form>
+          </CardContent>
+        </Card>
+      </div>
     );
   }
 
   const primaryStay = overview.stays[0];
+  const proEnabled = Boolean(overview.capabilities?.proEnabled);
+  const showProBanner = !proEnabled && Boolean(overview.capabilities?.dfwscBranding);
 
   return (
     <div className="space-y-6">
@@ -180,10 +218,12 @@ export function ResidentPortalClient({ initialToken }: { initialToken?: string }
             <CardHeader>
               <div className="flex items-center justify-between gap-2">
                 <CardTitle className="text-base">{stay.propertyName}</CardTitle>
-                <Badge variant="outline">{stay.checkedIn ? "Checked In" : "Upcoming"}</Badge>
+                <Badge variant="outline">
+                  {stay.checkedOut ? "Past Stay" : stay.checkedIn ? "Checked In" : "Upcoming"}
+                </Badge>
               </div>
               <CardDescription>
-                {formatUtcDate(stay.arrivalDate)} – {formatUtcDate(stay.departureDate)}
+                {formatPortalUtcDate(stay.arrivalDate)} - {formatPortalUtcDate(stay.departureDate)}
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3 text-sm">
@@ -218,11 +258,23 @@ export function ResidentPortalClient({ initialToken }: { initialToken?: string }
               <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 rounded border p-3 text-sm">
                 <div>
                   <p className="font-medium">Invoice #{inv.invoiceNumber}</p>
-                  <p className="text-xs text-muted-foreground">Due {formatUtcDate(inv.dueDate)}</p>
+                  <p className="text-xs text-muted-foreground">Due {formatPortalUtcDate(inv.dueDate)}</p>
                 </div>
-                <div className="text-right">
-                  <p className="font-medium">Balance: {formatUsd(inv.balanceAmount)}</p>
-                  <Badge variant="secondary">{inv.status}</Badge>
+                <div className="flex flex-wrap items-center gap-3 text-right">
+                  <div>
+                    <p className="font-medium">Balance: {formatUsd(inv.balanceAmount)}</p>
+                    <Badge variant="secondary">{inv.status}</Badge>
+                  </div>
+                  {inv.payUrl ? (
+                    <a
+                      href={inv.payUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className={buttonVariants({ size: "sm" })}
+                    >
+                      Pay Now
+                    </a>
+                  ) : null}
                 </div>
               </div>
             ))
@@ -260,6 +312,7 @@ export function ResidentPortalClient({ initialToken }: { initialToken?: string }
                     Send
                   </Button>
                 </div>
+                {replyErrors[req.id] ? <p className="text-sm text-destructive">{replyErrors[req.id]}</p> : null}
               </div>
             ))
           )}
@@ -285,9 +338,16 @@ export function ResidentPortalClient({ initialToken }: { initialToken?: string }
                 Request Extension
               </Button>
               {renewalSubmitted ? <p className="text-sm text-emerald-700">Renewal inquiry submitted.</p> : null}
+              {renewalError ? <p className="text-sm text-destructive">{renewalError}</p> : null}
             </form>
           </CardContent>
         </Card>
+      ) : null}
+
+      {proEnabled ? (
+        <ResidentPortalProSections overview={overview} onSubmitInspection={handleInspectionSubmit} />
+      ) : showProBanner ? (
+        <ResidentPortalProUpgradeBanner />
       ) : null}
     </div>
   );

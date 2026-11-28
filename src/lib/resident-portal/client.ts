@@ -6,6 +6,7 @@ import {
   residentPortalOverviewSchema,
   type PortalRenewalRequestInput,
   type ResidentPortalOverview,
+  type SubmitConditionInspectionInput,
 } from "./schema";
 
 export const RESIDENT_SESSION_COOKIE = "plw_resident_session";
@@ -24,6 +25,19 @@ export class ResidentPortalApiError extends Error {
     super(message);
     this.name = "ResidentPortalApiError";
   }
+}
+
+async function readPortalErrorMessage(response: Response): Promise<string> {
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: string | { message?: string };
+  };
+  if (typeof payload.error === "string" && payload.error.trim()) {
+    return payload.error;
+  }
+  if (payload.error && typeof payload.error === "object" && payload.error.message?.trim()) {
+    return payload.error.message;
+  }
+  return `Portal request failed (${response.status})`;
 }
 
 async function fetchPortalBackend<T>(
@@ -50,19 +64,11 @@ async function fetchPortalBackend<T>(
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   });
 
-  const payload = (await response.json().catch(() => ({}))) as {
-    data?: T;
-    error?: string | { message?: string };
-  };
-
   if (!response.ok) {
-    const errMsg =
-      typeof payload.error === "string"
-        ? payload.error
-        : payload.error?.message || `Portal request failed (${response.status})`;
-    throw new ResidentPortalApiError(errMsg, response.status);
+    throw new ResidentPortalApiError(await readPortalErrorMessage(response), response.status);
   }
 
+  const payload = (await response.json().catch(() => ({}))) as { data?: T };
   return payload.data as T;
 }
 
@@ -116,6 +122,39 @@ export async function requestLeaseRenewal(
   input: PortalRenewalRequestInput,
 ): Promise<unknown> {
   return fetchPortalBackend("/renewal-request", {
+    method: "POST",
+    sessionToken,
+    body: input,
+  });
+}
+
+export async function fetchResidentDocumentDownload(
+  sessionToken: string,
+  kind: string,
+  id: string,
+): Promise<Response> {
+  const response = await fetch(
+    `${portalApiBase()}/api/public/resident-portal/documents/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`,
+    {
+      method: "GET",
+      headers: { Authorization: `Bearer ${sessionToken}` },
+      cache: "no-store",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    },
+  );
+
+  if (!response.ok) {
+    throw new ResidentPortalApiError(await readPortalErrorMessage(response), response.status);
+  }
+
+  return response;
+}
+
+export async function submitResidentInspection(
+  sessionToken: string,
+  input: SubmitConditionInspectionInput,
+): Promise<unknown> {
+  return fetchPortalBackend("/inspections", {
     method: "POST",
     sessionToken,
     body: input,
