@@ -1,10 +1,14 @@
 import type { Metadata } from "next";
 import { ExternalLink } from "lucide-react";
+import { DirectLeasingExperience } from "@/components/application/direct-leasing-experience";
+import { RentalApplicationForm } from "@/components/application/rental-application-form";
 import { Container } from "@/components/layout/container";
 import { Section } from "@/components/sections/section";
 import { SectionHeading } from "@/components/sections/section-heading";
-import { RentalApplicationForm } from "@/components/application/rental-application-form";
 import { WEIMARK_APPLICATION_URL } from "@/lib/application";
+import { getPublicLeasingStatus } from "@/lib/cms/client";
+
+export const revalidate = 30;
 
 export const metadata: Metadata = {
   title: "USA Rental Application",
@@ -12,7 +16,9 @@ export const metadata: Metadata = {
     "Complete PropertyLink NYC's secure online rental application for U.S. residents, powered by Weimark screening.",
 };
 
-export default function UsaApplicationPage() {
+export default async function UsaApplicationPage() {
+  const leasingStatus = await getPublicLeasingStatus();
+
   return (
     <Section>
       <Container className="flex flex-col gap-8">
@@ -49,11 +55,23 @@ export default function UsaApplicationPage() {
         <SectionHeading
           as="h2"
           eyebrow="Contact our leasing team"
-          title="Prefer to apply directly?"
-          description="Send your information to our office and our leasing team will be in touch."
+          title={
+            leasingStatus.enabled
+              ? "Calculate a zero-commission direct quote & apply"
+              : "Prefer to apply directly?"
+          }
+          description={
+            leasingStatus.enabled
+              ? "Lock in your direct monthly rate, upload verification documents once, and move in faster."
+              : "Send your information to our office and our leasing team will be in touch."
+          }
         />
 
-        <RentalApplicationForm />
+        {leasingStatus.enabled ? (
+          <DirectLeasingExperience buildings={leasingStatus.buildings} />
+        ) : (
+          <RentalApplicationForm />
+        )}
       </Container>
     </Section>
   );

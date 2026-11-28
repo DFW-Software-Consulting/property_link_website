@@ -23,6 +23,9 @@ import {
   cmsReviewsResponseSchema,
   cmsTrustedCompaniesResponseSchema,
   maintenanceUnitInventoryResponseSchema,
+  publicLeasingApplyResponseSchema,
+  publicLeasingQuoteResponseSchema,
+  publicLeasingStatusResponseSchema,
 } from "./schema";
 import type {
   CmsBuilding,
@@ -31,6 +34,9 @@ import type {
   CmsReview,
   CmsTrustedCompany,
   MaintenanceUnitInventory,
+  PublicLeasingApplyResult,
+  PublicLeasingQuote,
+  PublicLeasingStatus,
 } from "./types";
 
 /** How long fetched CMS content is cached before Next revalidates (seconds). */
@@ -200,4 +206,113 @@ export async function checkCmsHealth(): Promise<{
       error: error instanceof Error ? error.message : "unknown error",
     };
   }
+}
+
+const DISABLED_LEASING_STATUS: PublicLeasingStatus = {
+  enabled: false,
+  minimumStayDays: 30,
+  otaFeePercent: 15,
+  layouts: [],
+  buildings: [],
+};
+
+export class UpstreamLeasingError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "UpstreamLeasingError";
+    this.status = status;
+  }
+}
+
+async function readUpstreamErrorMessage(
+  res: Response,
+  fallback: string,
+): Promise<string> {
+  try {
+    const body = (await res.json()) as {
+      error?: { message?: string } | string;
+      message?: string;
+    };
+    const errorObjMsg =
+      typeof body?.error === "object" ? body.error?.message : body?.error;
+    return errorObjMsg || body?.message || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Fail-closed probe for the Direct Leasing pipeline flag & building catalog.
+ * Returns `{ enabled: false, ... }` when disabled (404) or unreachable.
+ */
+export async function getPublicLeasingStatus(): Promise<PublicLeasingStatus> {
+  try {
+    const res = await fetch(`${cmsApiBase()}/api/public/leasing/status`, {
+      headers: { Accept: "application/json" },
+      signal: AbortSignal.timeout(3000),
+      next: { revalidate: 30 },
+    });
+    if (!res.ok) {
+      return DISABLED_LEASING_STATUS;
+    }
+    const json: unknown = await res.json();
+    return publicLeasingStatusResponseSchema.parse(json).data;
+  } catch (error) {
+    cmsLogger.error("failed to load public leasing status", error, {
+      operation: "getPublicLeasingStatus",
+    });
+    return DISABLED_LEASING_STATUS;
+  }
+}
+
+export async function requestPublicLeasingQuote(payload: {
+  buildingSlug?: string;
+  layout: string;
+  moveInDate: string;
+  moveOutDate: string;
+  occupants: number;
+}): Promise<PublicLeasingQuote> {
+  const res = await fetch(`${cmsApiBase()}/api/public/leasing/quote`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(CMS_REQUEST_TIMEOUT_MS),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new UpstreamLeasingError(
+      res.status,
+      await readUpstreamErrorMessage(res, "Unable to calculate direct quote."),
+    );
+  }
+  const json: unknown = await res.json();
+  return publicLeasingQuoteResponseSchema.parse(json).data;
+}
+
+export async function submitPublicLeasingApplication(
+  formData: FormData,
+): Promise<PublicLeasingApplyResult> {
+  const res = await fetch(`${cmsApiBase()}/api/public/leasing/apply`, {
+    method: "POST",
+    headers: { Accept: "application/json" },
+    body: formData,
+    signal: AbortSignal.timeout(15000),
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new UpstreamLeasingError(
+      res.status,
+      await readUpstreamErrorMessage(
+        res,
+        "Unable to submit your application right now.",
+      ),
+    );
+  }
+  const json: unknown = await res.json();
+  return publicLeasingApplyResponseSchema.parse(json).data;
 }
