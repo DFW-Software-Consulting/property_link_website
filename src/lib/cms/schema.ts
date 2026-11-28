@@ -108,6 +108,58 @@ export const maintenanceUnitInventoryResponseSchema = z.object({
   data: maintenanceUnitInventorySchema,
 });
 
+const publicLeasingBuildingOptionSchema = z.object({
+  id: z.string(),
+  slug: z.string(),
+  name: z.string(),
+  neighborhood: z.string().nullable(),
+  address: z.string(),
+  startingMonthlyRate: z.number().nullable(),
+});
+
+const publicLeasingStatusSchema = z.object({
+  enabled: z.boolean(),
+  minimumStayDays: z.number().int().positive(),
+  otaFeePercent: z.number().nonnegative(),
+  layouts: z.array(z.string()),
+  buildings: z.array(publicLeasingBuildingOptionSchema),
+});
+
+const publicLeasingQuoteSchema = z.object({
+  buildingSlug: z.string().nullable(),
+  buildingName: z.string().nullable(),
+  layout: z.string(),
+  moveInDate: z.string(),
+  moveOutDate: z.string(),
+  stayDays: z.number().int().positive(),
+  durationMonths: z.number().positive(),
+  stayTier: z.enum(["furnished_30_plus", "lease_12_month"]),
+  quotedMonthlyRate: z.number().positive(),
+  quotedTotalDirect: z.number().positive(),
+  estimatedOtaTotal: z.number().positive(),
+  estimatedOtaSavings: z.number().nonnegative(),
+  estimatedMonthlyOtaSavings: z.number().nonnegative(),
+  otaFeePercent: z.number().nonnegative(),
+  securityDeposit: z.number().nonnegative(),
+});
+
+const publicLeasingApplyResultSchema = z.object({
+  received: z.boolean(),
+  applicationNumber: z.string(),
+  status: z.string(),
+  quote: publicLeasingQuoteSchema.optional(),
+});
+
+export const publicLeasingStatusResponseSchema = z.object({
+  data: publicLeasingStatusSchema,
+});
+export const publicLeasingQuoteResponseSchema = z.object({
+  data: publicLeasingQuoteSchema,
+});
+export const publicLeasingApplyResponseSchema = z.object({
+  data: publicLeasingApplyResultSchema,
+});
+
 export type CmsImage = z.infer<typeof cmsImageSchema>;
 export type CmsUnitSummary = z.infer<typeof cmsUnitSummarySchema>;
 export type CmsBuildingSummary = z.infer<typeof cmsBuildingSummarySchema>;
@@ -120,4 +172,12 @@ export type MaintenanceUnitBuilding = z.infer<
 >;
 export type MaintenanceUnitInventory = z.infer<
   typeof maintenanceUnitInventorySchema
+>;
+export type PublicLeasingBuildingOption = z.infer<
+  typeof publicLeasingBuildingOptionSchema
+>;
+export type PublicLeasingStatus = z.infer<typeof publicLeasingStatusSchema>;
+export type PublicLeasingQuote = z.infer<typeof publicLeasingQuoteSchema>;
+export type PublicLeasingApplyResult = z.infer<
+  typeof publicLeasingApplyResultSchema
 >;

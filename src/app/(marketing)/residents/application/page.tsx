@@ -1,10 +1,14 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRight, Globe2, Landmark } from "lucide-react";
+import { DirectQuoteCalculator } from "@/components/application/direct-quote-calculator";
 import { Container } from "@/components/layout/container";
 import { Section } from "@/components/sections/section";
 import { SectionHeading } from "@/components/sections/section-heading";
 import { Button } from "@/components/ui/button";
+import { getPublicLeasingStatus } from "@/lib/cms/client";
+
+export const revalidate = 30;
 
 export const metadata: Metadata = {
   title: "Rental Application",
@@ -31,7 +35,9 @@ const applicationPaths = [
   },
 ] as const;
 
-export default function ApplicationPage() {
+export default async function ApplicationPage() {
+  const leasingStatus = await getPublicLeasingStatus();
+
   return (
     <>
       <Section tone="muted" spacing="sm">
@@ -44,6 +50,25 @@ export default function ApplicationPage() {
           />
         </Container>
       </Section>
+
+      {leasingStatus.enabled && (
+        <Section spacing="sm">
+          <Container className="flex max-w-5xl flex-col gap-6">
+            <DirectQuoteCalculator buildings={leasingStatus.buildings} />
+            <div className="flex justify-end">
+              <Button
+                render={<Link href="/apply" />}
+                nativeButton={false}
+                variant="brand"
+                size="lg"
+              >
+                Continue to Direct Application &amp; Document Upload
+                <ArrowRight aria-hidden />
+              </Button>
+            </div>
+          </Container>
+        </Section>
+      )}
 
       <Section>
         <Container className="grid gap-6 md:grid-cols-2">
