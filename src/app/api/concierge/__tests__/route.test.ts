@@ -26,7 +26,15 @@ describe("concierge API proxy route", () => {
     expect((await GET()).status).toBe(200);
   });
 
-  it("validates payload and proxies answers or errors on POST", async () => {
+  it("validates payload, forwards Pro metadata, and handles upstream or network errors on POST", async () => {
+    const malformed = await POST(
+      new Request("http://localhost/api/concierge", {
+        method: "POST",
+        body: "{bad-json",
+      }),
+    );
+    expect(malformed.status).toBe(400);
+
     const bad = await POST(
       new Request("http://localhost/api/concierge", {
         method: "POST",
@@ -38,16 +46,25 @@ describe("concierge API proxy route", () => {
     vi.mocked(sendConciergeMessage).mockResolvedValueOnce({
       answer: "We offer furnished stays across NYC.",
       buildingsReferenced: ["The Mercer"],
-      leadCaptured: false,
+      leadCaptured: true,
       modelUsed: "gemini-2.5-flash",
+      proEnabled: true,
+      leadId: "lead-123",
+      availabilityWindows: [
+        { buildingName: "The Mercer", availableUnits: 2, earliestMoveInDate: "2026-12-01" },
+      ],
     });
     const ok = await POST(
       new Request("http://localhost/api/concierge", {
         method: "POST",
-        body: JSON.stringify({ message: "Where are your buildings?" }),
+        body: JSON.stringify({ message: "Where are your buildings?", lead: { email: "lead@example.com" } }),
       }),
     );
     expect(ok.status).toBe(200);
+    const okBody = (await ok.json()) as { data: { proEnabled: boolean; leadId: string; availabilityWindows: unknown[] } };
+    expect(okBody.data.proEnabled).toBe(true);
+    expect(okBody.data.leadId).toBe("lead-123");
+    expect(okBody.data.availabilityWindows).toHaveLength(1);
 
     vi.mocked(sendConciergeMessage).mockRejectedValueOnce(new ConciergeApiError("Rate limited", 429));
     const limited = await POST(
@@ -57,5 +74,14 @@ describe("concierge API proxy route", () => {
       }),
     );
     expect(limited.status).toBe(429);
+
+    vi.mocked(sendConciergeMessage).mockRejectedValueOnce(new Error("ECONNREFUSED"));
+    const upstreamDown = await POST(
+      new Request("http://localhost/api/concierge", {
+        method: "POST",
+        body: JSON.stringify({ message: "Hello" }),
+      }),
+    );
+    expect(upstreamDown.status).toBe(502);
   });
 });
